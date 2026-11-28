@@ -22,29 +22,44 @@ Request error: net::ERR_CONNECTION_TIMED_OUT
 
 Claude Desktop 报 `Host Claude Code binary not available. Check that the download completed.` 时，说明它内置的 Claude Code 版本二进制没下载下来（同样因为 `downloads.claude.ai` 不可达），用第二个工作流解决。
 
-## Claude Code 二进制的版本目录规则（重要）
+## Claude Code 二进制的安装规则（已修正）
 
-版本号和 commit hash 硬编码在应用里：
+版本号和 manifest 硬编码在 `app.asar` 的 `WZe()` 里，搜索 `"version":"2.1.161","manifest"` 可提取。
 
-```
-C:\Program Files\WindowsApps\Claude_1.11187.1.0_x64__pzs8sxrjxfjjc\app\resources\app.asar
-```
-
-搜索 `"version":"2.1.161","manifest"` 可提取 JSON，里面有 `version`、`commit`、`platforms` 的 checksum/size。
-
-二进制安装路径（`commit` 取前 12 位作为目录名）：
+**注意**：当前应用 `requiredVersion` 是纯版本号 `2.1.161`（无 hash 后缀）。`binaryExistsForTarget()` 检查的是**二级目录** + 一个 0 字节 `.verified`：
 
 ```
-%LOCALAPPDATA%\Claude-3p\claude-code\<版本>\<commit前12位>\claude.exe
-%LOCALAPPDATA%\Claude-3p\claude-code-vm\<版本>\<commit前12位>\claude
+%LOCALAPPDATA%\Claude-3p\claude-code\2.1.161\claude.exe
+%LOCALAPPDATA%\Claude-3p\claude-code\2.1.161\.verified        (0 字节)
+%LOCALAPPDATA%\Claude-3p\claude-code-vm\2.1.161\claude
+%LOCALAPPDATA%\Claude-3p\claude-code-vm\2.1.161\.verified      (0 字节)
 ```
 
-例如 2.1.161 的 commit 是 `6a550aea7c747b1b0ddd8bb61dbe199c4ad41320`，目录就是 `6a550aea7c74`。每个目录还需要两个文件：
+不要放进 `<版本>\<commit前12位>\` 三级目录（那是旧版 2.1.317 带 hash 后缀时的结构），也不要给 `.verified` 写 commit 内容——写空文件即可。`.payload` 非必需。
 
-- `.payload`：`{"sha256": "<解压后二进制的 sha256>", "size": <字节数>}`
-- `.verified`：完整 commit hash（40 位，无换行）
+下载 zst → 用 `zstandard` 解压 → 按上述规则放置。安装前先结束所有 `claude.exe` 进程。
 
-下载 zst → 用 `zstandard` 解压 → 按上述规则放置即可。安装前先结束所有 `claude.exe` 进程。
+## VM rootfs 安装的完整规则（关键）
+
+bundle 目录：`%LOCALAPPDATA%\Claude-3p\vm_bundles\claudevm.bundle\`
+
+必须放齐 **4 个文件**（缺一不可）：
+
+```
+rootfs.vhdx            (9.45 GB 解压文件)
+.rootfs.vhdx.origin    (内容 = bundle sha，无换行)
+rootfs.vhdx.zst        (2.2 GB 压缩缓存)
+.rootfs.vhdx.zst.origin(内容 = bundle sha，无换行)
+```
+
+bundle sha 即 `5680b11bcdab215cccf07e0c0bd1bd9213b0c25d`。原因：
+
+- 应用用 `$Bt()` 检查 `rootfs.vhdx` 必须配 `.rootfs.vhdx.origin`，否则判定 `origin_missing` 触发重新下载。
+- VM 启动失败时会写 `.auto_reinstall_attempted` 并删除 `rootfs.vhdx` + 各 `.origin`（保留 `*.zst` 缓存）。若只有解压文件会被删掉。
+- 有 `rootfs.vhdx.zst` + `.rootfs.vhdx.zst.origin` 时，应用能从本地缓存秒级解压恢复，无需访问 `downloads.claude.ai`。
+- 注意：应用校验的是**压缩文件** `rootfs.vhdx.zst` 的 sha256（`75ede0ee...`），不是解压后的 vhdx。
+
+安装前删除 `.auto_reinstall_attempted`，并结束所有 `claude.exe` 进程。
 
 ## 工作方式（rootfs）
 
