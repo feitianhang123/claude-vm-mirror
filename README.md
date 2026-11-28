@@ -13,7 +13,40 @@ Request error: net::ERR_CONNECTION_TIMED_OUT
 
 仓库：`https://github.com/feitianhang123/claude-vm-mirror`
 
-## 工作方式
+## 两个镜像工作流
+
+| 工作流 | 用途 | Release tag |
+|---|---|---|
+| `mirror-rootfs.yml` | Cowork VM 根文件 `rootfs.vhdx.zst` | `vm-<bundle hash>` |
+| `mirror-claude-code.yml` | Claude Code 二进制 `claude.exe.zst` / `claude.zst` | `claude-code-<版本号>` |
+
+Claude Desktop 报 `Host Claude Code binary not available. Check that the download completed.` 时，说明它内置的 Claude Code 版本二进制没下载下来（同样因为 `downloads.claude.ai` 不可达），用第二个工作流解决。
+
+## Claude Code 二进制的版本目录规则（重要）
+
+版本号和 commit hash 硬编码在应用里：
+
+```
+C:\Program Files\WindowsApps\Claude_1.11187.1.0_x64__pzs8sxrjxfjjc\app\resources\app.asar
+```
+
+搜索 `"version":"2.1.161","manifest"` 可提取 JSON，里面有 `version`、`commit`、`platforms` 的 checksum/size。
+
+二进制安装路径（`commit` 取前 12 位作为目录名）：
+
+```
+%LOCALAPPDATA%\Claude-3p\claude-code\<版本>\<commit前12位>\claude.exe
+%LOCALAPPDATA%\Claude-3p\claude-code-vm\<版本>\<commit前12位>\claude
+```
+
+例如 2.1.161 的 commit 是 `6a550aea7c747b1b0ddd8bb61dbe199c4ad41320`，目录就是 `6a550aea7c74`。每个目录还需要两个文件：
+
+- `.payload`：`{"sha256": "<解压后二进制的 sha256>", "size": <字节数>}`
+- `.verified`：完整 commit hash（40 位，无换行）
+
+下载 zst → 用 `zstandard` 解压 → 按上述规则放置即可。安装前先结束所有 `claude.exe` 进程。
+
+## 工作方式（rootfs）
 
 - 工作流 `.github/workflows/mirror-rootfs.yml` 在推送到 `main` 时自动运行，也可在 Actions 页面手动触发。
 - 它在海外 runner 上下载约 **2.34 GB** 的 `rootfs.vhdx.zst`，计算 SHA256，然后切成 **600 MB 的分片**，发布到 GitHub Release（绕开单资产 2 GB 限制）。
