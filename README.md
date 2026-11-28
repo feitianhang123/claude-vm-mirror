@@ -39,7 +39,7 @@ powershell -ExecutionPolicy Bypass -File .\install-rootfs.ps1 `
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install-rootfs.ps1 `
   -ReleaseTag "vm-5680b11bcdab215cccf07e0c0bd1bd9213b0c25d" `
-  -ProxyPrefix "https://gh-proxy.com"
+  -ProxyPrefix "https://gh-proxy.org/"
 ```
 
 校验通过后下载的残片会保留在 `%TEMP%\claude-rootfs-mirror`，确认 Claude 工作区正常后可手动删除以释放空间。
