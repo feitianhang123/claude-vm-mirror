@@ -16,6 +16,7 @@ $workDir = Join-Path $env:TEMP "claude-rootfs-mirror"
 $fileName = "rootfs.vhdx.zst"
 $downloaded = Join-Path $workDir $fileName
 $extracted = Join-Path $workDir "rootfs.vhdx"
+$manifest = Join-Path $workDir "manifest.sha256"
 
 function Write-Step($msg) {
     Write-Host ""
@@ -30,19 +31,61 @@ if (-not $SkipDownload) {
         $baseUrl = $ProxyPrefix.TrimEnd('/') + "/" + $baseUrl
     }
 
-    Write-Step "Downloading $fileName from $baseUrl"
-    Invoke-WebRequest -Uri "$baseUrl/$fileName" -OutFile $downloaded -UseBasicParsing
+    Write-Step "Downloading manifest"
+    Invoke-WebRequest -Uri "$baseUrl/manifest.sha256" -OutFile $manifest -UseBasicParsing -TimeoutSec 3600
 
-    Write-Step "Downloading checksum"
-    Invoke-WebRequest -Uri "$baseUrl/$fileName.sha256" -OutFile "$downloaded.sha256" -UseBasicParsing
+    $lines = Get-Content $manifest | Where-Object { $_ -match '^\s*[0-9a-fA-F]{64}' }
+    $fullEntry = $lines | Where-Object { $_ -match 'rootfs\.vhdx\.zst\s*$' } | Select-Object -First 1
+    $partEntries = @($lines | Where-Object { $_ -match 'rootfs\.vhdx\.zst\.part\d+' } | Sort-Object { ($_ -split '\s+')[-1] })
 
-    Write-Step "Verifying SHA256"
-    $expected = (Get-Content "$downloaded.sha256" -Raw).Trim().Split(' ')[0].ToLower()
-    $actual = (Get-FileHash -Algorithm SHA256 -Path $downloaded).Hash.ToLower()
-    if ($actual -ne $expected) {
-        throw "SHA256 mismatch! Expected $expected, got $actual"
+    if (-not $fullEntry -or $partEntries.Count -eq 0) {
+        throw "Manifest is incomplete. Found $($partEntries.Count) part entries."
     }
-    Write-Host "Checksum OK: $actual" -ForegroundColor Green
+    $expectedFull = $fullEntry.Split(' ')[0].ToLower()
+    Write-Host "Parts to download: $($partEntries.Count)" -ForegroundColor Yellow
+
+    $partFiles = @()
+    foreach ($entry in $partEntries) {
+        $partName = ($entry -split '\s+')[-1]
+        $dest = Join-Path $workDir $partName
+        $expected = $entry.Split(' ')[0].ToLower()
+
+        if (-not (Test-Path $dest) -or (Get-Item $dest).Length -eq 0) {
+            Write-Step "Downloading $partName"
+            Invoke-WebRequest -Uri "$baseUrl/$partName" -OutFile $dest -UseBasicParsing -TimeoutSec 3600
+        } else {
+            Write-Host "Reusing existing $partName" -ForegroundColor DarkGray
+        }
+
+        $actual = (Get-FileHash -Algorithm SHA256 -Path $dest).Hash.ToLower()
+        if ($actual -ne $expected) {
+            throw "SHA256 mismatch for $partName. Expected $expected, got $actual"
+        }
+        Write-Host "  OK: $partName" -ForegroundColor Green
+        $partFiles += $dest
+    }
+
+    Write-Step "Concatenating parts into $fileName"
+    $outStream = [System.IO.File]::Create($downloaded)
+    try {
+        foreach ($part in $partFiles) {
+            $inStream = [System.IO.File]::OpenRead($part)
+            try {
+                $inStream.CopyTo($outStream)
+            } finally {
+                $inStream.Dispose()
+            }
+        }
+    } finally {
+        $outStream.Dispose()
+    }
+
+    Write-Step "Verifying full file SHA256"
+    $actualFull = (Get-FileHash -Algorithm SHA256 -Path $downloaded).Hash.ToLower()
+    if ($actualFull -ne $expectedFull) {
+        throw "Full file SHA256 mismatch! Expected $expectedFull, got $actualFull"
+    }
+    Write-Host "Checksum OK: $actualFull" -ForegroundColor Green
 }
 
 if (-not (Test-Path $downloaded)) {
