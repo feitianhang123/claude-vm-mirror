@@ -1,0 +1,70 @@
+name: Mirror Claude VM rootfs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/mirror-rootfs.yml'
+  workflow_dispatch:
+    inputs:
+      bundle_version:
+        description: 'Claude VM bundle version (hash from cowork_vm_node.log)'
+        required: true
+        type: string
+        default: '5680b11bcdab215cccf07e0c0bd1bd9213b0c25d'
+
+permissions:
+  contents: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Show disk space
+        run: df -h .
+
+      - name: Download rootfs from Anthropic
+        run: |
+          set -euo pipefail
+          URL="https://downloads.claude.ai/vms/linux/x64/${{ inputs.bundle_version || '5680b11bcdab215cccf07e0c0bd1bd9213b0c25d' }}/rootfs.vhdx.zst"
+          echo "Downloading: $URL"
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
+            -o rootfs.vhdx.zst "$URL"
+          echo "Downloaded:"
+          ls -lh rootfs.vhdx.zst
+
+      - name: Verify file
+        run: |
+          set -euo pipefail
+          test -s rootfs.vhdx.zst
+          SIZE=$(stat -c%s rootfs.vhdx.zst)
+          echo "Size: $SIZE bytes"
+          if [ "$SIZE" -lt 100000000 ]; then
+            echo "File too small, likely an error page"
+            exit 1
+          fi
+          sha256sum rootfs.vhdx.zst | tee rootfs.vhdx.zst.sha256
+
+      - name: Publish to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: vm-${{ inputs.bundle_version || '5680b11bcdab215cccf07e0c0bd1bd9213b0c25d' }}
+          name: "Claude VM rootfs ${{ inputs.bundle_version || '5680b11bcdab215cccf07e0c0bd1bd9213b0c25d' }}"
+          body: |
+            Mirrored from `downloads.claude.ai` for users behind restricted networks.
+
+            Source: https://downloads.claude.ai/vms/linux/x64/${{ inputs.bundle_version || '5680b11bcdab215cccf07e0c0bd1bd9213b0c25d' }}/rootfs.vhdx.zst
+
+            Verify with `sha256sum -c rootfs.vhdx.zst.sha256` after download.
+          files: |
+            rootfs.vhdx.zst
+            rootfs.vhdx.zst.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Summary
+        run: |
+          echo "### Mirror complete" >> $GITHUB_STEP_SUMMARY
+          echo "Release: https://github.com/${{ github.repository }}/releases/tag/vm-${{ inputs.bundle_version || '5680b11bcdab215cccf07e0c0bd1bd9213b0c25d' }}" >> $GITHUB_STEP_SUMMARY
