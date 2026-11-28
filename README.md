@@ -18,6 +18,7 @@ Request error: net::ERR_CONNECTION_TIMED_OUT
 | 工作流 | 用途 | Release tag |
 |---|---|---|
 | `mirror-rootfs.yml` | Cowork VM 根文件 `rootfs.vhdx.zst` | `vm-<bundle hash>` |
+| `mirror-vm-kernel.yml` | VM 内核 `vmlinuz.zst` / `initrd.zst` | `vm-kernel-<bundle hash>` |
 | `mirror-claude-code.yml` | Claude Code 二进制 `claude.exe.zst` / `claude.zst` | `claude-code-<版本号>` |
 
 Claude Desktop 报 `Host Claude Code binary not available. Check that the download completed.` 时，说明它内置的 Claude Code 版本二进制没下载下来（同样因为 `downloads.claude.ai` 不可达），用第二个工作流解决。
@@ -43,23 +44,31 @@ Claude Desktop 报 `Host Claude Code binary not available. Check that the downlo
 
 bundle 目录：`%LOCALAPPDATA%\Claude-3p\vm_bundles\claudevm.bundle\`
 
-必须放齐 **4 个文件**（缺一不可）：
+VM 实际下载 **3 个文件**：`rootfs.vhdx`、`vmlinuz`（内核）、`initrd`。每个都需要「解压本体 + `.origin`」和「`.zst` 缓存 + `.zst.origin`」，四个 `.origin` 内容都必须等于**当前 bundle sha** `5680b11bcdab215cccf07e0c0bd1bd9213b0c25d`（无换行）：
 
 ```
-rootfs.vhdx            (9.45 GB 解压文件)
-.rootfs.vhdx.origin    (内容 = bundle sha，无换行)
-rootfs.vhdx.zst        (2.2 GB 压缩缓存)
-.rootfs.vhdx.zst.origin(内容 = bundle sha，无换行)
+rootfs.vhdx / .rootfs.vhdx.origin / rootfs.vhdx.zst / .rootfs.vhdx.zst.origin
+vmlinuz     / .vmlinuz.origin     / vmlinuz.zst     / .vmlinuz.zst.origin
+initrd      / .initrd.origin      / initrd.zst      / .initrd.zst.origin
 ```
 
-bundle sha 即 `5680b11bcdab215cccf07e0c0bd1bd9213b0c25d`。原因：
+其中 `vmlinuz`、`initrd` 的解压本体可由应用从 `.zst` 自动生成，但 `rootfs.vhdx` 建议手动放好（9.45 GB，从缓存解压需 ~34 秒）。
 
-- 应用用 `$Bt()` 检查 `rootfs.vhdx` 必须配 `.rootfs.vhdx.origin`，否则判定 `origin_missing` 触发重新下载。
-- VM 启动失败时会写 `.auto_reinstall_attempted` 并删除 `rootfs.vhdx` + 各 `.origin`（保留 `*.zst` 缓存）。若只有解压文件会被删掉。
-- 有 `rootfs.vhdx.zst` + `.rootfs.vhdx.zst.origin` 时，应用能从本地缓存秒级解压恢复，无需访问 `downloads.claude.ai`。
-- 注意：应用校验的是**压缩文件** `rootfs.vhdx.zst` 的 sha256（`75ede0ee...`），不是解压后的 vhdx。
+三个 `.zst` 压缩文件的 sha256 必须匹配应用内置值（否则即使有缓存也会判定无效并下载）：
 
-安装前删除 `.auto_reinstall_attempted`，并结束所有 `claude.exe` 进程。
+| 文件 | 期望 sha256 |
+|---|---|
+| `rootfs.vhdx.zst` | `75ede0ee2b78517edcee01f8702fae14ec3c08263b1478b5edc7622f00c24f92` |
+| `vmlinuz.zst` | `143f6e61fd2ea05fe631d3b8fb59879a28d7fba00f1e5be5ebcb1f0040e9980c` |
+| `initrd.zst` | `a06d6301ef16479535b0a570b7cdc56c6c25fa4d9813a4c2385cc58b314c51f3` |
+
+机制说明：
+
+- 应用用 `$Bt()` 检查每个文件必须配 `.origin` 且内容等于 bundle sha，否则判定 `origin_missing`/`version_mismatch` 触发下载。
+- VM 启动失败时会写 `.auto_reinstall_attempted` 并删除解压文件 + `.origin`（保留 `*.zst` 缓存）；因此缓存齐全时能从本地快速恢复。
+- 应用校验的是**压缩文件** `.zst` 的 sha256，不是解压后的本体。
+
+安装前删除 `.auto_reinstall_attempted`，并结束所有 `claude.exe` 进程。三个文件分别从对应 Release 下载（用 `gh-proxy.org` 加速）。
 
 ## 工作方式（rootfs）
 
