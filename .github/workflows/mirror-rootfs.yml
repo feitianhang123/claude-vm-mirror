@@ -32,20 +32,34 @@ jobs:
           echo "Downloading: $URL"
           curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
             -o rootfs.vhdx.zst "$URL"
-          echo "Downloaded:"
           ls -lh rootfs.vhdx.zst
 
-      - name: Verify file
+      - name: Verify and split into Release-safe chunks
         run: |
           set -euo pipefail
           test -s rootfs.vhdx.zst
           SIZE=$(stat -c%s rootfs.vhdx.zst)
-          echo "Size: $SIZE bytes"
+          echo "File size: $SIZE bytes"
           if [ "$SIZE" -lt 100000000 ]; then
             echo "File too small, likely an error page"
             exit 1
           fi
-          sha256sum rootfs.vhdx.zst | tee rootfs.vhdx.zst.sha256
+          sha256sum rootfs.vhdx.zst > rootfs-full.sha256
+          cat rootfs-full.sha256
+
+          # GitHub Release asset limit is 2 GB; the source file is ~2.34 GB.
+          rm -f rootfs.vhdx.zst.part*
+          split -b 600M -d -a 3 rootfs.vhdx.zst rootfs.vhdx.zst.part
+          ls -lh rootfs.vhdx.zst.part*
+
+          {
+            echo "FULL_FILE rootfs.vhdx.zst"
+            cat rootfs-full.sha256
+            echo "PARTS"
+            sha256sum rootfs.vhdx.zst.part*
+          } > manifest.sha256
+          echo "=== manifest ==="
+          cat manifest.sha256
 
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
@@ -57,10 +71,14 @@ jobs:
 
             Source: https://downloads.claude.ai/vms/linux/x64/${{ inputs.bundle_version || '5680b11bcdab215cccf07e0c0bd1bd9213b0c25d' }}/rootfs.vhdx.zst
 
-            Verify with `sha256sum -c rootfs.vhdx.zst.sha256` after download.
+            The original file exceeds GitHub's 2 GB Release asset limit, so it is
+            split into 600 MB parts. Download `manifest.sha256` plus all parts,
+            then run `install-rootfs.ps1` to verify, concatenate, decompress and install.
+
+            Verify the concatenated file with `sha256sum -c` using the FULL_FILE line.
           files: |
-            rootfs.vhdx.zst
-            rootfs.vhdx.zst.sha256
+            manifest.sha256
+            rootfs.vhdx.zst.part*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -68,3 +86,4 @@ jobs:
         run: |
           echo "### Mirror complete" >> $GITHUB_STEP_SUMMARY
           echo "Release: https://github.com/${{ github.repository }}/releases/tag/vm-${{ inputs.bundle_version || '5680b11bcdab215cccf07e0c0bd1bd9213b0c25d' }}" >> $GITHUB_STEP_SUMMARY
+          echo "Parts: $(ls rootfs.vhdx.zst.part* | wc -l)" >> $GITHUB_STEP_SUMMARY
