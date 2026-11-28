@@ -1,110 +1,76 @@
 # Claude VM rootfs 镜像
 
-用于在无法访问 `downloads.claude.ai` 的网络环境中，借助 GitHub Actions 的海外服务器中转下载 Claude Cowork 工作区所需的 `rootfs.vhdx.zst`。
+借助 GitHub Actions 的海外服务器，中转下载 Claude Cowork 工作区所需的 `rootfs.vhdx.zst`，供无法访问 `downloads.claude.ai` 的网络环境使用。
 
 ## 背景
 
-Claude Desktop 的 Cowork 功能依赖一个 Linux VM，其根文件系统文件 `rootfs.vhdx` 需要从 `downloads.claude.ai` 下载（约 1 GB 以上）。国内网络通常无法访问该域名，导致报错：
+Claude Desktop 的 Cowork 功能依赖一个 Linux VM，其根文件系统需要从 `downloads.claude.ai` 下载。国内网络通常无法访问该域名，导致：
 
 ```
 Failed to start Claude's workspace
 Request error: net::ERR_CONNECTION_TIMED_OUT
 ```
 
-本仓库用 GitHub Actions 在海外服务器下载该文件，发布到 GitHub Release，再从本地拉取。
+仓库：`https://github.com/feitianhang123/claude-vm-mirror`
 
-## 首次设置（只需一次）
+## 工作方式
 
-### 1. 创建仓库
+- 工作流 `.github/workflows/mirror-rootfs.yml` 在推送到 `main` 时自动运行，也可在 Actions 页面手动触发。
+- 它在海外 runner 上下载约 **2.34 GB** 的 `rootfs.vhdx.zst`，计算 SHA256，然后切成 **600 MB 的分片**，发布到 GitHub Release（绕开单资产 2 GB 限制）。
+- Release 里包含 `manifest.sha256`（整文件 + 各分片校验值）和 4 个分片文件。
 
-在 GitHub 网页上新建一个公开仓库，例如 `claude-vm-mirror`。
+## 重新下载
 
-### 2. 上传工作流文件
-
-把本目录下的 `.github/workflows/mirror-rootfs.yml` 上传到新仓库的相同路径：
-
-```
-.github/workflows/mirror-rootfs.yml
-```
-
-可以通过网页 "Add file → Create new file" 创建，也可以本地 git push。
-
-### 3. 触发下载
-
-1. 打开仓库的 **Actions** 标签页
-2. 左侧选择 **Mirror Claude VM rootfs**
-3. 点击 **Run workflow**
-4. `bundle_version` 保持默认值即可（这是你当前 Claude 需要的版本）。如果以后 Claude 升级后再次报错，从日志里找新的 hash 填进去：
-
-   ```
-   %LOCALAPPDATA%\Claude-3p\logs\cowork_vm_node.log
-   ```
-
-   搜索 `Bundle version:` 后面那串 40 位十六进制字符。
-5. 点击 **Run workflow**，等待任务完成（下载 1 GB+ 文件，取决于网速，通常几分钟）
-
-### 4. 获取文件
-
-任务完成后，打开仓库的 **Releases**，下载 `vm-<版本号>` 那个 Release 里的两个文件：
-
-- `rootfs.vhdx.zst`（主文件）
-- `rootfs.vhdx.zst.sha256`（校验文件）
-
-国内访问 GitHub Release 如果较慢，可以使用 gh-proxy 类镜像，例如把下载链接的域名替换为 `gh-proxy.com` 等公共加速前缀。
+如需换版本：从 `%LOCALAPPDATA%\Claude-3p\logs\cowork_vm_node.log` 里找 `Bundle version:` 后的 40 位 hash，然后在 Actions 页面手动运行 workflow 并填入。默认值为当前版本 `5680b11bcdab215cccf07e0c0bd1bd9213b0c25d`。
 
 ## 本地安装
 
-### 方式一：自动脚本（推荐）
-
-以管理员身份打开 PowerShell，运行：
+在管理员 PowerShell 中运行：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install-rootfs.ps1 `
   -ReleaseTag "vm-5680b11bcdab215cccf07e0c0bd1bd9213b0c25d"
 ```
 
-脚本会完成：下载 → SHA256 校验 → 解压 → 清理损坏残片 → 放到正确目录。
+脚本会完成：下载 manifest + 分片 → 逐片 SHA256 校验 → 拼接 → 整文件 SHA256 校验 → 用 Python `zstandard` 解压 → 结束 Claude 进程 → 备份清理残片 → 安装 `rootfs.vhdx`。
 
-### 方式二：手动操作
+如果 GitHub 下载慢，可加公共加速前缀（按需替换为你信任的服务）：
 
-1. 停止所有 Claude 进程（任务管理器结束 `claude.exe`）
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install-rootfs.ps1 `
+  -ReleaseTag "vm-5680b11bcdab215cccf07e0c0bd1bd9213b0c25d" `
+  -ProxyPrefix "https://gh-proxy.com"
+```
 
-2. 安装 zstd 解压工具（二选一）：
-   - `pip install zstandard` 然后用 Python 解压
-   - 或从 GitHub 下载 zstd 的 Windows 二进制
+校验通过后下载的残片会保留在 `%TEMP%\claude-rootfs-mirror`，确认 Claude 工作区正常后可手动删除以释放空间。
 
-3. 解压：
+## 手动步骤
 
+1. 下载 Release 中的 `manifest.sha256` 和所有 `rootfs.vhdx.zst.partNNN`。
+2. 拼接（PowerShell）：
    ```powershell
-   python -c "import zstandard,sys; d=zstandard.ZstdDecompressor(); d.copy_stream(open('rootfs.vhdx.zst','rb'), open('rootfs.vhdx','wb'))"
+   $out = [IO.File]::Create('rootfs.vhdx.zst')
+   Get-ChildItem 'rootfs.vhdx.zst.part*' | Sort-Object Name | ForEach-Object {
+     $s = [IO.File]::OpenRead($_.FullName); $s.CopyTo($out); $s.Dispose()
+   }
+   $out.Dispose()
    ```
-
-4. 放到 bundle 目录：
-
+3. 核对 SHA256：`Get-FileHash rootfs.vhdx.zst -Algorithm SHA256`。
+4. 解压：`pip install zstandard` 后运行
+   ```powershell
+   python -c "import zstandard; d=zstandard.ZstdDecompressor(); d.copy_stream(open('rootfs.vhdx.zst','rb'), open('rootfs.vhdx','wb'))"
    ```
-   %LOCALAPPDATA%\Claude-3p\vm_bundles\claudevm.bundle\
-   ```
-
-5. 删除两个损坏标记文件（如果存在）：
-
-   ```
-   rootfs.vhdx.zst.*.partial
-   .auto_reinstall_attempted
-   ```
-
-6. 重新启动 Claude Desktop，工作区应该能正常启动
+5. 结束所有 `claude.exe`，把 `rootfs.vhdx` 放到
+   `%LOCALAPPDATA%\Claude-3p\vm_bundles\claudevm.bundle\`。
+6. 删除该目录下的 `rootfs.vhdx.zst.*.partial` 和 `.auto_reinstall_attempted`（先备份）。
+7. 重新启动 Claude Desktop，打开 Cowork 任务验证。
 
 ## 注意事项
 
-- GitHub Release 单文件上限为 2 GB。如果 rootfs 压缩后超过此大小，需要改用分片上传（把文件 `split` 后分别上传，本地再合并）
-- 公开仓库的 Release 下载不计入私有流量，适合国内访问
-- 该文件是 Anthropic 官方签名的 VM 镜像，脚本只做校验不做修改
-- 如果 Claude 升级后工作区再次报错，重复步骤 3-4，用新的 `bundle_version`
-
-## 文件说明
-
-```
-.github/workflows/mirror-rootfs.yml   GitHub Actions 工作流
-install-rootfs.ps1                    本地下载与安装脚本
-README.md                             本文档
-```
+- 该文件约 2.34 GB，解压后更大；请预留至少 8 GB 可用空间。
+- 文件来自 Anthropic 官方下载地址，脚本只做校验与拼接，不修改内容。
+- Claude 是 MSIX 应用，如工作区仍无法启动，还需以管理员身份执行：
+  ```powershell
+  CheckNetIsolation.exe LoopbackExempt -a -n=Claude_pzs8sxrjxfjjc
+  ```
+- 另外记得在 cc Switch 中把失效的 `MiniMaxAI/MiniMax-H3` 换成可用模型，例如 `deepseek-ai/DeepSeek-V4-Flash`。
