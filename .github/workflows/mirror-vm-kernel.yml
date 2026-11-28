@@ -1,0 +1,59 @@
+name: Mirror Claude VM kernel files
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/mirror-vm-kernel.yml'
+  workflow_dispatch:
+    inputs:
+      bundle_version:
+        description: 'VM bundle hash'
+        required: true
+        type: string
+        default: '5680b11bcdab215cccf07e0c0bd1bd9213b0c25d'
+
+permissions:
+  contents: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Download vmlinuz and initrd
+        run: |
+          set -euo pipefail
+          B="${{ inputs.bundle_version || '5680b11bcdab215cccf07e0c0bd1bd9213b0c25d' }}"
+          BASE="https://downloads.claude.ai/vms/linux/x64/$B"
+          echo "Bundle: $B"
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
+            -o vmlinuz.zst "$BASE/vmlinuz.zst"
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
+            -o initrd.zst "$BASE/initrd.zst"
+          ls -lh vmlinuz.zst initrd.zst
+          sha256sum vmlinuz.zst initrd.zst > checksums.sha256
+          cat checksums.sha256
+
+      - name: Publish to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: vm-kernel-${{ inputs.bundle_version || '5680b11bcdab215cccf07e0c0bd1bd9213b0c25d' }}
+          name: "Claude VM kernel files"
+          body: |
+            vmlinuz.zst and initrd.zst mirrored from downloads.claude.ai for
+            restricted networks. Expected sha256:
+            - vmlinuz.zst: 143f6e61fd2ea05fe631d3b8fb59879a28d7fba00f1e5be5ebcb1f0040e9980c
+            - initrd.zst: a06d6301ef16479535b0a570b7cdc56c6c25fa4d9813a4c2385cc58b314c51f3
+          files: |
+            vmlinuz.zst
+            initrd.zst
+            checksums.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Summary
+        run: |
+          echo "### VM kernel files mirrored" >> $GITHUB_STEP_SUMMARY
+          echo "Release: https://github.com/${{ github.repository }}/releases/tag/vm-kernel-${{ inputs.bundle_version || '5680b11bcdab215cccf07e0c0bd1bd9213b0c25d' }}" >> $GITHUB_STEP_SUMMARY
