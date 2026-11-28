@@ -1,0 +1,61 @@
+name: Mirror Claude Code binaries
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/mirror-claude-code.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Claude Code version requested by Claude Desktop'
+        required: true
+        type: string
+        default: '2.1.161'
+
+permissions:
+  contents: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Download host and VM binaries
+        run: |
+          set -euo pipefail
+          V="${{ inputs.version || '2.1.161' }}"
+          echo "Version: $V"
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
+            -o claude.exe.zst \
+            "https://downloads.claude.ai/claude-code-releases/$V/win32-x64/claude.exe.zst"
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
+            -o claude.zst \
+            "https://downloads.claude.ai/claude-code-releases/$V/linux-x64/claude.zst"
+          ls -lh claude.exe.zst claude.zst
+          sha256sum claude.exe.zst claude.zst > checksums.sha256
+          cat checksums.sha256
+
+      - name: Publish to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: claude-code-${{ inputs.version || '2.1.161' }}
+          name: "Claude Code ${{ inputs.version || '2.1.161' }} binaries"
+          body: |
+            Host (`claude.exe.zst`, win32-x64) and VM (`claude.zst`, linux-x64)
+            binaries mirrored from `downloads.claude.ai` for restricted networks.
+
+            Decompress with zstd before placing into Claude Desktop's
+            `%LOCALAPPDATA%\Claude-3p\claude-code\` and `claude-code-vm\` directories.
+          files: |
+            claude.exe.zst
+            claude.zst
+            checksums.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Summary
+        run: |
+          echo "### Claude Code binaries mirrored" >> $GITHUB_STEP_SUMMARY
+          echo "Release: https://github.com/${{ github.repository }}/releases/tag/claude-code-${{ inputs.version || '2.1.161' }}" >> $GITHUB_STEP_SUMMARY
